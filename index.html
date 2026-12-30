@@ -1,0 +1,32 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Godot Runner</title>
+<style>html,body{margin:0;height:100%;background:#111;color:#eee;font:16px sans-serif}
+#menu{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:16px;text-align:center}
+label{background:#478cbf;padding:16px 28px;border-radius:10px}canvas{display:none;touch-action:none}
+#log{position:fixed;bottom:0;left:0;right:0;max-height:30%;overflow:auto;color:#f88;font:12px monospace;white-space:pre-wrap}</style>
+<div id="menu"><label>Open project (.zip)<input id="file" type="file" accept=".zip" hidden></label><div id="status"></div></div>
+<canvas id="canvas"></canvas><div id="log"></div>
+<script src="jszip.min.js"></script><script src="godot.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  try{
+    $('status').textContent='Loading…';
+    const src=await JSZip.loadAsync(f);
+    const names=Object.keys(src.files).filter(n=>!src.files[n].dir&&!n.startsWith('__MACOSX/'));
+    const proj=names.filter(n=>/(^|\/)project\.godot$/.test(n)).sort((a,b)=>a.length-b.length)[0];
+    if(!proj)throw Error('No project.godot in this zip.');
+    const root=proj.slice(0,-'project.godot'.length), out=new JSZip();
+    for(const n of names) if(n.startsWith(root)) out.file(n.slice(root.length),await src.files[n].async('uint8array'),{createFolders:false});
+    if(names.some(n=>n.endsWith('.import'))&&!names.some(n=>n.startsWith(root+'.godot/imported/')))
+      throw Error('The .godot folder is missing. Open the project once in Godot, then zip the whole folder, hidden files included.');
+    const pack=await out.generateAsync({type:'arraybuffer'});
+    const engine=new Engine({canvas:$('canvas'),executable:'godot',canvasResizePolicy:2,
+      onPrintError:(...a)=>{$('log').textContent+=a.join(' ')+'\n'}});
+    await engine.init('godot');
+    engine.preloadFile(pack,'game.zip');
+    $('menu').style.display='none'; $('canvas').style.display='block';
+    await engine.start({args:['--main-pack','game.zip']});
+  }catch(err){$('menu').style.display='flex';$('canvas').style.display='none';$('status').textContent=err.message||err}
+};
+</script>
