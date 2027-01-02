@@ -1,32 +1,76 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Godot Runner</title>
 <style>html,body{margin:0;height:100%;background:#111;color:#eee;font:16px sans-serif}
 #menu{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:16px;text-align:center}
-label{background:#478cbf;padding:16px 28px;border-radius:10px}canvas{display:none;touch-action:none}
-#log{position:fixed;bottom:0;left:0;right:0;max-height:30%;overflow:auto;color:#f88;font:12px monospace;white-space:pre-wrap}</style>
-<div id="menu"><label>Open project (.zip)<input id="file" type="file" accept=".zip" hidden></label><div id="status"></div></div>
-<canvas id="canvas"></canvas><div id="log"></div>
+button{font:inherit;color:#fff;border:0;background:#478cbf;padding:16px 28px;border-radius:10px}label{background:#478cbf;padding:16px 28px;border-radius:10px}canvas{display:none;touch-action:none}
+#log{position:fixed;bottom:0;left:0;right:0;max-height:30%;overflow:auto;color:#f88;font:12px monospace;white-space:pre-wrap}#hud{position:fixed;top:calc(6px + env(safe-area-inset-top,0px));right:6px;display:flex;gap:6px;align-items:center;z-index:2}#hud[hidden],#fps[hidden]{display:none}#hud button{padding:6px 10px;opacity:.6;font-size:13px}#fps{font:14px monospace;color:#0f0;background:#000a;padding:4px 6px}body.over{outline:4px dashed #478cbf;outline-offset:-8px}</style>
+<div id="menu"><div>Drop a .zip here or</div><label>Open project (.zip)<input id="file" type="file" accept=".zip" hidden></label><button id="run" hidden>Run</button><button id="exp" hidden>Export for web</button><progress id="bar" max="100" hidden style="width:80%;max-width:360px"></progress><label style="background:none;padding:4px"><input type="checkbox" id="smooth"> Smooth mode (lower resolution)</label><div id="status"></div></div>
+<canvas id="canvas"></canvas><div id="hud" hidden><span id="fps" hidden></span><button id="fpsb">FPS</button><button id="close">Close</button></div><div id="log"></div>
 <script src="jszip.min.js"></script><script src="godot.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-$('file').onchange=async e=>{
-  const f=e.target.files[0]; if(!f)return;
+let pack;
+const bar=(v,t)=>{$('bar').hidden=v==null;if(v!=null)$('bar').value=v;if(t)$('status').textContent=t};
+let running=false, lines=[], pending=false;
+function logLine(t){lines.push(t);if(lines.length>50)lines.shift();if(!pending){pending=true;setTimeout(()=>{pending=false;$('log').textContent=lines.join('\n')},500)}}
+async function open_(f){
+  if(!f||running)return;
+  pack=null;
+  $('run').hidden=$('exp').hidden=true;
   try{
-    $('status').textContent='Loading…';
+    bar(0,'Reading zip…');
     const src=await JSZip.loadAsync(f);
     const names=Object.keys(src.files).filter(n=>!src.files[n].dir&&!n.startsWith('__MACOSX/'));
     const proj=names.filter(n=>/(^|\/)project\.godot$/.test(n)).sort((a,b)=>a.length-b.length)[0];
     if(!proj)throw Error('No project.godot in this zip.');
+    let done=0;
     const root=proj.slice(0,-'project.godot'.length), out=new JSZip();
-    for(const n of names) if(n.startsWith(root)) out.file(n.slice(root.length),await src.files[n].async('uint8array'),{createFolders:false});
+    for(const n of names) if(n.startsWith(root)&&!n.startsWith(root+'.godot/editor/')) out.file(n.slice(root.length),await src.files[n].async('uint8array'),{createFolders:false}), bar(++done/names.length*70,'Reading files…');
     if(names.some(n=>n.endsWith('.import'))&&!names.some(n=>n.startsWith(root+'.godot/imported/')))
       throw Error('The .godot folder is missing. Open the project once in Godot, then zip the whole folder, hidden files included.');
-    const pack=await out.generateAsync({type:'arraybuffer'});
-    const engine=new Engine({canvas:$('canvas'),executable:'godot',canvasResizePolicy:2,
-      onPrintError:(...a)=>{$('log').textContent+=a.join(' ')+'\n'}});
+    pack=await out.generateAsync({type:'arraybuffer'},m=>bar(70+m.percent*.3,'Packing…'));
+    $('run').hidden=$('exp').hidden=false; bar(null); $('status').textContent=f.name+' is ready';
+  }catch(err){$('menu').style.display='flex';$('run').hidden=$('exp').hidden=!pack;$('canvas').style.display='none';bar(null);$('status').textContent=err.message||err}
+}
+$('file').onchange=e=>{open_(e.target.files[0]);e.target.value=''};
+for(const t of ['dragover','dragleave','drop'])addEventListener(t,e=>{
+  e.preventDefault(); document.body.classList.toggle('over',t==='dragover'&&!running);
+  if(t==='drop')open_(e.dataTransfer.files[0]);
+});
+$('run').onclick=async()=>{
+  try{
+    $('run').hidden=$('exp').hidden=true; bar(null,'Starting engine…'); $('bar').hidden=false; $('bar').removeAttribute('value');
+    const engine=new Engine({onProgress:(c,t)=>{if(t)bar(c/t*100)},canvas:$('canvas'),executable:'godot',canvasResizePolicy:2,
+      onPrint:()=>{},onPrintError:(...a)=>logLine(a.join(' '))});
+    running=true;
+    if($('smooth').checked)Object.defineProperty(window,'devicePixelRatio',{get:()=>1,configurable:true});
     await engine.init('godot');
     engine.preloadFile(pack,'game.zip');
-    $('menu').style.display='none'; $('canvas').style.display='block';
+    $('menu').style.display='none'; $('canvas').style.display='block'; $('hud').hidden=false;
     await engine.start({args:['--main-pack','game.zip']});
-  }catch(err){$('menu').style.display='flex';$('canvas').style.display='none';$('status').textContent=err.message||err}
+  }catch(err){$('menu').style.display='flex';$('run').hidden=$('exp').hidden=!pack;$('canvas').style.display='none';bar(null);$('status').textContent=err.message||err}
+};
+let frames=0,last=performance.now();
+function tick(now){
+  frames++;
+  if(now-last>=500){$('fps').textContent=Math.round(frames*1000/(now-last))+' FPS';frames=0;last=now}
+  if(!$('fps').hidden)requestAnimationFrame(tick);
+}
+$('fpsb').onclick=()=>{$('fps').hidden=!$('fps').hidden;frames=0;last=performance.now();if(!$('fps').hidden)requestAnimationFrame(tick);$('canvas').focus()};
+$('close').onclick=()=>location.reload();
+$('exp').onclick=async()=>{
+  try{
+    bar(0,'Exporting…');
+    const z=new JSZip();
+    for(const n of ['godot.js','godot.wasm','godot.audio.worklet.js','godot.audio.position.worklet.js']){
+      const r=await fetch(n); if(!r.ok)throw Error('Could not load '+n); z.file(n,await r.arrayBuffer());
+    }
+    z.file('game.zip',pack); z.file('index.html',`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Game</title>
+<style>html,body{margin:0;height:100%;background:#000}canvas{display:block;touch-action:none}</style>
+<canvas id="canvas"></canvas><script src="godot.js"><\/script>
+<script>new Engine({canvas:document.getElementById('canvas'),executable:'godot',mainPack:'game.zip',canvasResizePolicy:2}).startGame().catch(e=>document.body.textContent=e)<\/script>`);
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(await z.generateAsync({type:'blob',compression:'DEFLATE'},m=>bar(m.percent,'Exporting…')));
+    a.download='web-export.zip'; a.click(); bar(null); $('status').textContent='Saved web-export.zip';
+  }catch(err){bar(null);$('status').textContent=err.message||err}
 };
 </script>
